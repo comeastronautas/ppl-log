@@ -1,6 +1,6 @@
 // Service worker: permite que la app funcione sin internet.
 // Responde desde la caché y actualiza en segundo plano (la nueva versión se ve al siguiente arranque).
-const CACHE = 'ppl-log-v3';
+const CACHE = 'ppl-log-v4';
 const ASSETS = [
   './',
   './index.html',

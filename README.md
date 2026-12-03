@@ -6,6 +6,15 @@ App sencilla para registrar entrenamientos **Push / Pull / Leg**: peso (kg) y re
 - Funciona sin internet una vez instalada.
 - Los datos se guardan **en tu teléfono**, con respaldo a Google Drive en dos toques.
 
+## Tu rutina
+
+- Viene cargada con tu rutina PPL, en el orden en que la haces y **en bloques de 3** (dentro del bloque, hazlos en el orden que haya máquinas libres).
+- **Alternativas:** si la máquina está ocupada, toca la otra opción en la tarjeta (p. ej. *Sentadilla hack → Prensa*). Cada máquina guarda su propio historial y récords.
+- **Opcional:** marcado con una etiqueta; si no lo haces ese día, no pasa nada.
+- **Máquina asistida** (dominadas): anotas el peso de **ayuda**; usar menos cuenta como récord.
+- Anota solo las **series efectivas** (la de calentamiento no), para que los récords y gráficas sean reales.
+- Para cambiar algo: *Ajustes →* toca el ejercicio (nombre, ★ preferida, agregar otra máquina, opcional, asistida, quitar) y usa ↑ ↓ para ordenar.
+
 ## Respaldo en Google Drive
 
 - **Respaldar:** *Ajustes → Respaldar en Drive* (o el aviso que aparece en *Entrenar*, o el botón al terminar un entreno).
@@ -34,6 +43,7 @@ Abre la app con `?data=` al final de la dirección para cargar datos ficticios, 
 - `?data=empty` — sin nada
 - `?data=one` — un solo entrenamiento de una serie (revisa singulares)
 - `?data=huge` — 1000 entrenamientos (~7 años)
+- `?data=legacy` — datos de la primera versión (rutina de ejemplo): revisa que pasen a tu rutina sin perder historial
 
 Aparece una barra para cambiar de escenario; **Salir** vuelve a la app normal.
 
@@ -53,6 +63,6 @@ Aparece una barra para cambiar de escenario; **Salir** vuelve a la app normal.
 
 ## Actualizar la app
 
-Cuando cambies algún archivo, sube el número de versión en `sw.js` (por ejemplo `ppl-log-v3` → `ppl-log-v4`)
+Cuando cambies algún archivo, sube el número de versión en `sw.js` (por ejemplo `ppl-log-v4` → `ppl-log-v5`)
 y vuelve a subir los archivos a GitHub. El teléfono toma la nueva versión al abrir la app una o dos veces.
 Tus datos no se pierden al actualizar.

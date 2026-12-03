@@ -130,7 +130,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
   .btn:hover { filter: brightness(1.12); }
   .icon-btn:hover { background: var(--s2); color: var(--tx); }
   .day-btn:not(.suggested):hover { background: color-mix(in srgb, var(--c) 5%, var(--s1)); }
-  .chip:not(.on):hover, .tabs button:hover { color: var(--tx); }
+  .chip:not(.on):hover, .tabs button:hover, .variant:not(.on):hover, .toggle:not(.on):hover { color: var(--tx); }
   .hist summary:hover { background: color-mix(in srgb, var(--tx) 3%, transparent); }
 }
 
@@ -191,7 +191,45 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 }
 .ex-card.done { box-shadow: inset 4px 0 0 var(--c); }
 .ex-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.ex-head h3 { margin: 0; font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
+.ex-head h3 { margin: 0; font-size: 17px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mini {
+  flex-shrink: 0; white-space: nowrap;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--mu); background: var(--s2);
+  padding: 3px 7px; border-radius: 6px;
+}
+.ex-head .mini { margin-top: 2px; }
+
+/* Bloques de 3: el orden dentro del bloque es libre */
+.block-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  margin: 22px 4px -2px;
+  font-size: 13px; font-weight: 700; letter-spacing: 0.02em; color: var(--mu);
+  font-variant-numeric: tabular-nums;
+}
+.block-head.complete span:first-child { color: var(--c); }
+
+/* Máquinas alternativas (p. ej. hack ocupada → prensa) */
+.variants { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+.variant, .toggle {
+  max-width: 100%; text-align: left; overflow-wrap: anywhere;
+  background: var(--s2); color: var(--mu);
+  padding: 8px 12px; border-radius: 999px; font-size: 14px;
+  transition: transform 160ms var(--ease-out), background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.variant:active, .toggle:active { transform: scale(0.96); }
+.variant.on, .toggle.on {
+  background: color-mix(in srgb, var(--c) 18%, transparent);
+  color: var(--c); font-weight: 700;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent);
+}
+.vn {
+  display: inline-grid; place-items: center;
+  min-width: 18px; height: 18px; padding: 0 5px; margin-left: 4px;
+  border-radius: 9px; background: var(--c); color: #111;
+  font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.set-var { display: block; overflow-wrap: anywhere; }
 .count {
   background: var(--c); color: #111; font-weight: 800; font-size: 13px;
   min-width: 24px; height: 24px; border-radius: 12px; flex-shrink: 0;
@@ -307,7 +345,8 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .log li { display: flex; flex-direction: column; padding: 8px 0; border-top: 1px solid var(--s2); font-size: 14px; overflow-wrap: anywhere; }
 
 /* ---------- Ajustes ---------- */
-.ex-list { list-style: none; margin: 10px 0; padding: 0; }
+.block-label { margin: 14px 0 0; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--mu); }
+.ex-list { list-style: none; margin: 6px 0 10px; padding: 0; }
 .ex-list li { display: flex; align-items: center; gap: 0; border-top: 1px solid var(--s2); padding: 3px 0; min-height: 46px; }
 .ex-list .name { flex: 1; min-width: 0; padding-right: 6px; overflow-wrap: anywhere; }
 .ex-list button.name {
@@ -315,15 +354,30 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
   transition: color 120ms ease;
 }
 .ex-list button.name:active { color: var(--c); }
-.rename-input, .add-ex input {
+.slot-btn {
+  flex: 1; min-width: 0; align-self: stretch;
+  display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  text-align: left; padding: 8px 6px 8px 0; overflow-wrap: anywhere;
+}
+.slot-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; transition: color 120ms ease; }
+.slot-btn:active .slot-name { color: var(--c); }
+.ex-list li.slot-editor { display: block; padding: 12px 0; }
+.ed-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ed-hint { margin: -2px 0 10px; }
+.icon-btn.pref { color: var(--s3); font-size: 18px; }
+.icon-btn.pref.on { color: var(--gold); }
+.ed-toggles { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.toggle::before { content: "○\00A0"; }
+.toggle.on::before { content: "✓\00A0"; }
+.ed-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.ed-name, .ed-alt, .add-ex input {
   flex: 1; min-width: 0;
   background: var(--s2); border: 0; border-radius: 12px;
   box-shadow: inset 0 0 0 1px transparent;
   color: var(--tx); font: inherit; padding: 10px 12px; outline: none;
   transition: box-shadow 150ms ease;
 }
-.rename-input:focus, .add-ex input:focus { box-shadow: inset 0 0 0 1.5px var(--c); }
-.rename-input { margin-right: 4px; }
+.ed-name:focus, .ed-alt:focus, .add-ex input:focus { box-shadow: inset 0 0 0 1.5px var(--c); }
 .add-ex { display: flex; gap: 8px; }
 .stack { display: grid; gap: 8px; margin-top: 12px; }
 .file-btn { text-align: center; cursor: pointer; }

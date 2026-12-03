@@ -21,12 +21,54 @@ const DAYS = {
 };
 const DAY_ORDER = ['push', 'pull', 'leg'];
 
-// Ejercicios iniciales: se pueden renombrar, borrar o agregar en Ajustes.
-const DEFAULT_EXERCISES = {
-  push: ['Press de banca', 'Press inclinado con mancuernas', 'Press militar', 'Elevaciones laterales', 'Extensión de tríceps en polea'],
-  pull: ['Dominadas', 'Remo con barra', 'Jalón al pecho', 'Face pull', 'Curl de bíceps'],
-  leg:  ['Sentadilla', 'Peso muerto rumano', 'Prensa de pierna', 'Curl femoral', 'Elevación de talones'],
+// Tu rutina, en orden y en bloques de 3. Se puede editar en Ajustes.
+// Cada elemento es un ejercicio; un arreglo de nombres = alternativas (la primera es la preferida).
+const ROUTINE_VERSION = 2;
+const ROUTINE = {
+  push: [
+    'Press de pecho sentado en máquina',
+    'Press militar',
+    'Extensión de tríceps en polea alta',
+    'Press inclinado en máquina',
+    'Elevaciones laterales en polea',
+    'Extensión de tríceps sobre la cabeza en polea',
+    'Pec deck',
+    'Fly inverso en pec deck',
+    ['Fondos libres', 'Fondos en máquina'],
+  ],
+  pull: [
+    'Jalón al pecho',
+    'Remo T',
+    'Curl de bíceps en banco inclinado',
+    'Curl predicador en máquina',
+    'Pullover',
+    'Curl invertido con barra Z',
+    'Curl martillo',
+    { names: ['Face pull'], optional: true },
+    { names: ['Dominadas asistidas en máquina'], assisted: true },
+  ],
+  leg: [
+    'Peso muerto',
+    ['Sentadilla hack', 'Prensa', 'Sentadilla en Smith'],
+    ['Elevación de talones en hack', 'Elevación de talones en V squat'],
+    'Hip thrust',
+    { names: ['Sentadilla búlgara con mancuernas'], optional: true },
+    ['Abducción en máquina', 'Aducción en máquina'],
+    ['Curl femoral acostado', 'Curl femoral sentado'],
+    'Extensión de cuádriceps',
+    'Pantorrilla en máquina sentado',
+  ],
 };
+
+function buildRoutine() {
+  return DAY_ORDER.flatMap((day) => ROUTINE[day].flatMap((item) => {
+    const spec = typeof item === 'string' ? { names: [item] } : Array.isArray(item) ? { names: item } : item;
+    const group = spec.names.length > 1 ? uid() : undefined;
+    return spec.names.map((name) => ({
+      id: uid(), name, day, archived: false, group, optional: !!spec.optional, assisted: !!spec.assisted,
+    }));
+  }));
+}
 
 const METRICS = {
   max:  { label: 'Peso máx', unit: 'kg' },
@@ -73,16 +115,16 @@ function daysAgo(s) {
 // Fórmula de Epley para estimar 1 repetición máxima.
 const e1rm = (kg, reps) => (reps <= 1 ? kg : kg * (1 + reps / 30));
 const setsStr = (sets) => sets.map((x) => `${num(x.kg)}×${x.reps}`).join(' · ');
-const volume = (sets) => sets.reduce((a, x) => a + x.kg * x.reps, 0);
+// En máquinas asistidas el peso es ayuda, no carga: no cuenta para el volumen.
+const volume = (sets) => sets.reduce((a, x) => a + (isAssisted(x.ex) ? 0 : x.kg * x.reps), 0);
 
 /* ---------------- Estado ---------------- */
 
 function defaultState() {
   return {
     version: 1,
-    exercises: DAY_ORDER.flatMap((day) =>
-      DEFAULT_EXERCISES[day].map((name) => ({ id: uid(), name, day, archived: false }))
-    ),
+    routineVersion: ROUTINE_VERSION,
+    exercises: buildRoutine(),
     sessions: [],
     draft: null,
     lastBackupAt: 0,      // cuándo se hizo el último respaldo (ms)
@@ -98,7 +140,15 @@ function sanitize(s) {
     .map((x) => ({ ex: x.ex, kg: Math.max(0, Number(x.kg)), reps: Math.max(1, Math.round(Number(x.reps))) }));
   const exercises = s.exercises
     .filter((e) => e && typeof e.id === 'string' && DAYS[e.day])
-    .map((e) => ({ id: e.id, name: String(e.name ?? '').trim() || 'Sin nombre', day: e.day, archived: !!e.archived }));
+    .map((e) => ({
+      id: e.id,
+      name: String(e.name ?? '').trim() || 'Sin nombre',
+      day: e.day,
+      archived: !!e.archived,
+      group: typeof e.group === 'string' && e.group ? e.group : undefined, // alternativas comparten grupo
+      optional: !!e.optional,
+      assisted: !!e.assisted, // máquina asistida: menos kg = mejor
+    }));
   const sessions = s.sessions
     .filter((x) => x && isDateStr(x.date) && DAYS[x.day])
     .map((x) => ({
@@ -111,10 +161,22 @@ function sanitize(s) {
     }));
   const d = s.draft;
   const draft = d && isDateStr(d.date) && DAYS[d.day]
-    ? { id: String(d.id || uid()), date: d.date, day: d.day, sets: cleanSets(d.sets), createdAt: Number(d.createdAt) || Date.now(), editing: !!d.editing }
+    ? {
+      id: String(d.id || uid()),
+      date: d.date,
+      day: d.day,
+      sets: cleanSets(d.sets),
+      createdAt: Number(d.createdAt) || Date.now(),
+      editing: !!d.editing,
+      // variante elegida por tarjeta en este entreno: { claveDeTarjeta: idEjercicio }
+      pick: d.pick && typeof d.pick === 'object'
+        ? Object.fromEntries(Object.entries(d.pick).filter(([k, v]) => typeof k === 'string' && typeof v === 'string'))
+        : {},
+    }
     : null;
   return {
     version: 1,
+    routineVersion: Number(s.routineVersion) || 1,
     exercises,
     sessions,
     draft,
@@ -123,9 +185,35 @@ function sanitize(s) {
   };
 }
 
+// Pasa datos de versiones anteriores a tu rutina actual sin perder historial:
+// los ejercicios con el mismo nombre conservan su historial; los que ya tenían
+// registros y no están en la rutina quedan en "Ejercicios quitados" (restaurables).
+function migrate(s) {
+  if (s.routineVersion >= ROUTINE_VERSION) return s;
+  const used = new Set([...s.sessions.flatMap((x) => x.sets.map((y) => y.ex)), ...(s.draft?.sets || []).map((y) => y.ex)]);
+  const norm = (n) => n.trim().toLowerCase();
+  const taken = new Set();
+  const fresh = buildRoutine();
+  for (const f of fresh) {
+    const match = s.exercises.find((e) => !taken.has(e.id) && e.day === f.day && norm(e.name) === norm(f.name));
+    if (match) {
+      taken.add(match.id);
+      f.id = match.id;
+    }
+  }
+  const leftovers = s.exercises
+    .filter((e) => !taken.has(e.id) && used.has(e.id))
+    .map((e) => ({ ...e, archived: true, group: undefined }));
+  return { ...s, exercises: [...fresh, ...leftovers], routineVersion: ROUTINE_VERSION };
+}
+
 function load() {
   try {
-    return sanitize(JSON.parse(localStorage.getItem(STORE_KEY))) || defaultState();
+    const raw = sanitize(JSON.parse(localStorage.getItem(STORE_KEY)));
+    if (!raw) return defaultState();
+    const s = migrate(raw);
+    if (s !== raw) localStorage.setItem(STORE_KEY, JSON.stringify(s));
+    return s;
   } catch (_) {
     return defaultState();
   }
@@ -164,13 +252,47 @@ function previousSets(exId) {
   return null;
 }
 
-function bestKg(exId, excludeId) {
-  let best = -Infinity;
+function isAssisted(exId) {
+  return !!exById(exId)?.assisted;
+}
+
+// ¿`kg` supera a `ref`? En máquinas asistidas mejorar es usar MENOS ayuda.
+function beats(exId, kg, ref) {
+  return ref != null && (isAssisted(exId) ? kg < ref : kg > ref);
+}
+
+// Mejor peso histórico (máximo, o mínimo de asistencia). null si nunca se ha hecho.
+function bestWeight(exId, excludeId) {
+  let best = null;
   for (const s of state.sessions) {
     if (s.id === excludeId) continue;
-    for (const x of s.sets) if (x.ex === exId && x.kg > best) best = x.kg;
+    for (const x of s.sets) if (x.ex === exId && (best === null || beats(exId, x.kg, best))) best = x.kg;
   }
   return best;
+}
+
+// Serie "tope" de una lista: la de más peso (o menos asistencia); empate → más reps.
+function topSet(exId, sets) {
+  return sets.reduce((a, b) => (beats(exId, b.kg, a.kg) || (b.kg === a.kg && b.reps > a.reps) ? b : a));
+}
+
+/* Tarjetas de la rutina: un ejercicio, o un grupo de alternativas (la primera es la preferida). */
+function slotsFor(day) {
+  const map = new Map();
+  for (const e of activeExercises(day)) {
+    const key = e.group || e.id;
+    if (!map.has(key)) map.set(key, { key, ids: [] });
+    map.get(key).ids.push(e.id);
+  }
+  return [...map.values()];
+}
+
+function selectedVariant(slot) {
+  const d = state.draft;
+  const picked = d?.pick?.[slot.key];
+  if (picked && slot.ids.includes(picked)) return picked;
+  for (let i = (d?.sets.length || 0) - 1; i >= 0; i--) if (slot.ids.includes(d.sets[i].ex)) return d.sets[i].ex;
+  return slot.ids[0];
 }
 
 function groupSets(sets) {
@@ -187,13 +309,13 @@ function exerciseSeries(exId) {
   for (const s of sessionsAsc()) {
     const sets = s.sets.filter((x) => x.ex === exId);
     if (!sets.length) continue;
-    const top = sets.reduce((a, b) => (b.kg > a.kg || (b.kg === a.kg && b.reps > a.reps) ? b : a));
+    const top = topSet(exId, sets);
     pts.push({
       date: s.date,
       t: parseDate(s.date).getTime(),
       max: top.kg,
       topReps: top.reps,
-      rm: round1(Math.max(...sets.map((x) => e1rm(x.kg, x.reps)))),
+      rm: isAssisted(exId) ? 0 : round1(Math.max(...sets.map((x) => e1rm(x.kg, x.reps)))),
       vol: volume(sets),
       reps: Math.max(...sets.map((x) => x.reps)),
       sets,
@@ -312,7 +434,7 @@ const ui = {
   highlight: null,
   chart: null,
   historyLimit: HISTORY_PAGE,
-  renaming: null, // id del ejercicio que se está renombrando
+  editing: null,  // tarjeta de la rutina abierta en el editor de Ajustes
   anim: null,     // animación pendiente tras el próximo render
 };
 
@@ -338,13 +460,6 @@ function render() {
     }
     drawChart();
   }
-  if (ui.renaming) {
-    const input = document.querySelector('.rename-input');
-    if (input) {
-      input.focus();
-      input.select();
-    }
-  }
   runPendingAnimation();
 }
 
@@ -353,9 +468,9 @@ function goTab(t) {
     window.scrollTo({ top: 0, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
     return;
   }
+  if (ui.editing) closeEditor();
   tab = t;
   ui.highlight = null;
-  ui.renaming = null;
   ui.historyLimit = HISTORY_PAGE;
   render();
   window.scrollTo(0, 0);
@@ -428,24 +543,53 @@ function renderStart() {
     ${lastCard}`;
 }
 
+// Tarjetas del entreno: la rutina del día en bloques de 3 (el orden dentro del bloque es libre),
+// más cualquier ejercicio con series que ya no esté en la rutina.
+function sessionSlots(d) {
+  const slots = slotsFor(d.day);
+  const inSlots = new Set(slots.flatMap((s) => s.ids));
+  const extras = [];
+  for (const x of d.sets) {
+    if (!inSlots.has(x.ex)) {
+      inSlots.add(x.ex);
+      extras.push({ key: x.ex, ids: [x.ex] });
+    }
+  }
+  return { slots, extras };
+}
+
+const BLOCK = 3;
+
 function renderSession() {
   const d = state.draft;
   const D = DAYS[d.day];
-  const exIds = activeExercises(d.day).map((e) => e.id);
-  for (const s of d.sets) if (!exIds.includes(s.ex)) exIds.push(s.ex);
+  const { slots, extras } = sessionSlots(d);
+  const hasSets = (slot) => d.sets.some((x) => slot.ids.includes(x.ex));
 
   let html = `<div style="--c:${D.color}">
     <div class="session-head">
       <span class="pill">${D.label}</span>
       <input type="date" class="date-input" data-change="draft-date" value="${d.date}" max="${todayStr()}" aria-label="Fecha">
-      <span class="muted small">${plural(d.sets.length, 'serie', 'series')}${volume(d.sets) > 0 ? ` · ${num(volume(d.sets))}\u00A0kg` : ''}</span>
+      <span class="muted small">${plural(d.sets.length, 'serie', 'series')}${volume(d.sets) > 0 ? ` · ${num(volume(d.sets))} kg` : ''}</span>
     </div>`;
   if (d.editing) html += `<p class="note">Estás editando un entrenamiento guardado.</p>`;
-  if (!exIds.length) {
+  else if (!d.sets.length && slots.length) html += `<p class="note">Anota solo tus series efectivas; la de calentamiento no, así tus récords y gráficas reflejan tu trabajo real.</p>`;
+  if (!slots.length && !extras.length) {
     html += `<div class="empty">No tienes ejercicios en ${D.label}.<br>
       <button class="btn" data-action="go-settings">Agregar ejercicios</button></div>`;
   }
-  for (const id of exIds) html += renderExCard(id);
+  for (let b = 0; b < slots.length; b += BLOCK) {
+    const block = slots.slice(b, b + BLOCK);
+    const done = block.filter(hasSets).length;
+    html += `<div class="block-head${done === block.length ? ' complete' : ''}">
+        <span>Bloque ${b / BLOCK + 1}</span><span class="muted small">${done}/${block.length}</span>
+      </div>`;
+    html += block.map(renderSlotCard).join('');
+  }
+  if (extras.length) {
+    html += `<div class="block-head"><span>Fuera de la rutina</span></div>`;
+    html += extras.map(renderSlotCard).join('');
+  }
   html += `<div class="actions">
       <button class="btn ghost" data-action="discard">${d.editing ? 'Cancelar' : 'Descartar'}</button>
       <button class="btn primary" data-action="finish">${d.editing ? 'Guardar cambios' : 'Terminar entrenamiento'}</button>
@@ -454,33 +598,47 @@ function renderSession() {
   return html;
 }
 
-function renderExCard(id) {
+function renderSlotCard(slot) {
+  const d = state.draft;
+  const id = selectedVariant(slot);
   const ex = exById(id);
   const name = ex ? ex.name : 'Ejercicio eliminado';
-  const d = state.draft;
-  const mine = d.sets.map((s, i) => ({ ...s, i })).filter((s) => s.ex === id);
+  const assisted = !!ex?.assisted;
+  const mine = d.sets.map((s, i) => ({ ...s, i })).filter((s) => slot.ids.includes(s.ex));
+  const mixed = new Set(mine.map((s) => s.ex)).size > 1; // cambiaste de máquina a medio ejercicio
   const prev = previousSets(id);
-  const best = bestKg(id, d.id);
-  // Prellenar: la última serie de hoy o, si no hay, la primera de la vez anterior.
-  const ref = mine[mine.length - 1] || prev?.sets[0];
+  const bestOf = new Map(slot.ids.map((x) => [x, bestWeight(x, d.id)]));
+  // Prellenar: la última serie de hoy en esta variante o, si no hay, la primera de la vez anterior.
+  const ref = mine.filter((s) => s.ex === id).pop() || prev?.sets[0];
+
+  const variants = slot.ids.length > 1
+    ? `<div class="variants" role="group" aria-label="Máquina">${slot.ids.map((v) => {
+        const n = d.sets.filter((x) => x.ex === v).length;
+        return `<button class="variant${v === id ? ' on' : ''}" data-action="pick" data-slot="${esc(slot.key)}" data-ex="${esc(v)}" aria-pressed="${v === id}">${esc(exById(v)?.name ?? '')}${n ? ` <span class="vn">${n}</span>` : ''}</button>`;
+      }).join('')}</div>`
+    : '';
+
+  const tags = [ex?.optional && 'Opcional', assisted && 'Asistida'].filter(Boolean)
+    .map((t) => `<span class="mini">${t}</span>`).join('');
 
   const setsHtml = mine.length
     ? `<ol class="sets">${mine.map((s, n) => `<li data-i="${s.i}">
         <span class="n">${n + 1}</span>
-        <span class="v"><b>${num(s.kg)}</b> kg × <b>${s.reps}</b></span>
-        ${best > -Infinity && s.kg > best ? '<span class="pr">PR</span>' : ''}
+        <span class="v"><b>${num(s.kg)}</b> ${isAssisted(s.ex) ? 'kg asist.' : 'kg'} × <b>${s.reps}</b>${mixed ? `<span class="muted small set-var">${esc(exById(s.ex)?.name ?? '')}</span>` : ''}</span>
+        ${beats(s.ex, s.kg, bestOf.get(s.ex)) ? '<span class="pr">PR</span>' : ''}
         <button class="icon-btn" data-action="del-set" data-i="${s.i}" aria-label="Borrar serie ${n + 1}">✕</button>
       </li>`).join('')}</ol>`
     : '';
 
   return `<div class="ex-card${mine.length ? ' done' : ''}">
-    <div class="ex-head"><h3>${esc(name)}</h3>${mine.length ? `<span class="count">${mine.length}</span>` : ''}</div>
+    <div class="ex-head"><h3>${esc(name)}</h3>${tags}${mine.length ? `<span class="count">${mine.length}</span>` : ''}</div>
+    ${variants}
     <p class="prev">${prev ? `Anterior (${fmtDate(prev.date, SHORT)}): ${setsStr(prev.sets)}` : 'Primera vez'}</p>
     ${setsHtml}
     <div class="add-row">
-      <label class="field"><input class="kg" type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" maxlength="7" placeholder="0" value="${ref ? ref.kg : ''}" aria-label="Peso en kg"><span>kg</span></label>
+      <label class="field"><input class="kg" type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" maxlength="7" placeholder="0" value="${ref ? ref.kg : ''}" aria-label="${assisted ? 'Asistencia en kg' : 'Peso en kg'}"><span>${assisted ? 'kg asist.' : 'kg'}</span></label>
       <label class="field"><input class="reps" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" maxlength="3" placeholder="0" value="${ref ? ref.reps : ''}" aria-label="Repeticiones"><span>reps</span></label>
-      <button class="btn add" data-action="add-set" data-ex="${esc(id)}">+ Serie</button>
+      <button class="btn add" data-action="add-set" data-ex="${esc(id)}" data-slot="${esc(slot.key)}">+ Serie</button>
     </div>
   </div>`;
 }
@@ -539,10 +697,13 @@ function renderProgress() {
 
   const ex = exById(ui.progressEx);
   const D = DAYS[ex.day];
+  // En máquina asistida el peso es ayuda: 1RM y volumen no tienen sentido.
+  const metrics = ex.assisted ? { max: { label: 'Asistencia', unit: 'kg' }, reps: METRICS.reps } : METRICS;
+  if (!metrics[ui.metric]) ui.metric = 'max';
   const all = exerciseSeries(ex.id);
   const cutoff = ui.range === 'all' ? -Infinity : parseDate(todayStr()).getTime() - RANGES[ui.range][1] * 86400000;
   const pts = all.filter((p) => p.t >= cutoff);
-  const M = METRICS[ui.metric];
+  const M = metrics[ui.metric];
   ui.chart = { pts, key: ui.metric, color: D.color, unit: M.unit };
 
   const select = `<select class="select" data-change="progress-ex" aria-label="Ejercicio">
@@ -559,17 +720,25 @@ function renderProgress() {
 
   let stats = '';
   if (all.length) {
-    const rec = all.reduce((a, p) => (p.max > a.max || (p.max === a.max && p.topReps > a.topReps) ? p : a));
+    const assisted = !!ex.assisted;
+    const rec = all.reduce((a, p) => (beats(ex.id, p.max, a.max) || (p.max === a.max && p.topReps > a.topReps) ? p : a));
     const bestRm = Math.max(...all.map((p) => p.rm));
+    const bestReps = Math.max(...all.map((p) => p.reps));
     const diff = pts.length >= 2 ? round1(pts[pts.length - 1][ui.metric] - pts[0][ui.metric]) : null;
-    const bodyweight = rec.max === 0; // nunca se usó peso extra (p. ej. dominadas)
+    // Bajar la asistencia es mejorar, así que ahí el color va al revés.
+    const better = diff && (assisted && ui.metric === 'max' ? diff < 0 : diff > 0);
+    const bodyweight = rec.max === 0; // sin peso extra (p. ej. dominadas) o, en asistida, sin ayuda
+    const recMain = bodyweight ? plural(rec.topReps, 'rep', 'reps') : `${num(rec.max)} kg${assisted ? ' asist.' : ''}`;
+    const recSub = bodyweight ? (assisted ? 'sin asistencia' : 'peso corporal') : '× ' + plural(rec.topReps, 'rep', 'reps');
     stats = `<div class="stats">
-      <div class="stat"><span class="lbl">Récord</span>
-        <b>${bodyweight ? plural(rec.topReps, 'rep', 'reps') : num(rec.max) + ' kg'}</b>
-        <span class="sub">${bodyweight ? 'peso corporal' : '× ' + plural(rec.topReps, 'rep', 'reps')} · ${fmtDate(rec.date, SHORT)}</span></div>
-      <div class="stat"><span class="lbl">1RM estimado</span><b>${bestRm > 0 ? num(bestRm) + ' kg' : '—'}</b><span class="sub">mejor marca</span></div>
+      <div class="stat"><span class="lbl">${assisted ? 'Menor asistencia' : 'Récord'}</span>
+        <b>${recMain}</b>
+        <span class="sub">${recSub} · ${fmtDate(rec.date, SHORT)}</span></div>
+      ${assisted
+        ? `<div class="stat"><span class="lbl">Reps máx</span><b>${plural(bestReps, 'rep', 'reps')}</b><span class="sub">mejor marca</span></div>`
+        : `<div class="stat"><span class="lbl">1RM estimado</span><b>${bestRm > 0 ? num(bestRm) + ' kg' : '—'}</b><span class="sub">mejor marca</span></div>`}
       <div class="stat"><span class="lbl">Cambio (${RANGES[ui.range][0]})</span>
-        <b class="${diff > 0 ? 'up' : diff < 0 ? 'down' : ''}">${diff == null ? '—' : (diff > 0 ? '+' : '') + num(diff) + ' ' + M.unit}</b>
+        <b class="${!diff ? '' : better ? 'up' : 'down'}">${diff == null ? '—' : (diff > 0 ? '+' : '') + num(diff) + ' ' + M.unit}</b>
         <span class="sub">${M.label}</span></div>
       <div class="stat"><span class="lbl">Sesiones</span><b>${num(all.length)}</b><span class="sub">en total</span></div>
     </div>`;
@@ -584,7 +753,7 @@ function renderProgress() {
     : '';
 
   return `${select}
-    ${chips('metric', METRICS, ui.metric)}
+    ${chips('metric', metrics, ui.metric)}
     <div class="card chart-card"><canvas id="chart" role="img" aria-label="Gráfica de ${esc(M.label)} de ${esc(ex.name)}"></canvas></div>
     ${chips('range', RANGES, ui.range)}
     ${stats}
@@ -766,24 +935,19 @@ function onChartPointer(e) {
 /* ----- Ajustes ----- */
 
 function renderSettings() {
-  let html = `<p class="eyebrow">Tus ejercicios por día. Toca un nombre para cambiarlo y usa ↑ ↓ para ordenarlos como los haces en el gym.</p>`;
+  let html = `<p class="eyebrow">Tu rutina en bloques de 3. Toca un ejercicio para cambiar su nombre, agregar otra máquina por si está ocupada o marcarlo como opcional. Usa ↑ ↓ para ordenarla.</p>`;
   for (const k of DAY_ORDER) {
     const D = DAYS[k];
-    const list = activeExercises(k);
+    const slots = slotsFor(k);
+    let rows = '';
+    slots.forEach((slot, i) => {
+      if (i % BLOCK === 0) rows += `${i ? '</ul>' : ''}<p class="block-label">Bloque ${i / BLOCK + 1}</p><ul class="ex-list">`;
+      rows += ui.editing === slot.key ? renderSlotEditor(slot) : renderSlotRow(slot, i, slots.length);
+    });
+    if (slots.length) rows += '</ul>';
     html += `<div class="card" style="--c:${D.color}">
-      <div class="row-between"><span class="pill">${D.label}</span><span class="muted small">${plural(list.length, 'ejercicio', 'ejercicios')}</span></div>
-      <ul class="ex-list">${list.map((e, i) => (ui.renaming === e.id
-        ? `<li>
-            <input class="rename-input" type="text" value="${esc(e.name)}" maxlength="${LIMITS.name}" enterkeyhint="done" data-id="${esc(e.id)}" aria-label="Nuevo nombre">
-            <button class="icon-btn ok" data-action="ex-rename-save" data-id="${esc(e.id)}" aria-label="Guardar nombre">✓</button>
-            <button class="icon-btn" data-action="ex-rename-cancel" aria-label="Cancelar">✕</button>
-          </li>`
-        : `<li>
-            <button class="name" data-action="ex-rename" data-id="${esc(e.id)}" aria-label="Renombrar ${esc(e.name)}">${esc(e.name)}</button>
-            <button class="icon-btn" data-action="ex-up" data-id="${esc(e.id)}" ${i === 0 ? 'disabled' : ''} aria-label="Subir ${esc(e.name)}">↑</button>
-            <button class="icon-btn" data-action="ex-down" data-id="${esc(e.id)}" ${i === list.length - 1 ? 'disabled' : ''} aria-label="Bajar ${esc(e.name)}">↓</button>
-            <button class="icon-btn" data-action="ex-delete" data-id="${esc(e.id)}" aria-label="Quitar ${esc(e.name)}">✕</button>
-          </li>`)).join('')}</ul>
+      <div class="row-between"><span class="pill">${D.label}</span><span class="muted small">${plural(slots.length, 'ejercicio', 'ejercicios')}</span></div>
+      ${rows}
       <div class="add-ex">
         <input type="text" placeholder="Nuevo ejercicio" maxlength="${LIMITS.name}" enterkeyhint="done" autocapitalize="sentences" aria-label="Nuevo ejercicio de ${D.label}">
         <button class="btn small" data-action="ex-add" data-day="${k}">Agregar</button>
@@ -825,25 +989,81 @@ function renderSettings() {
   return html;
 }
 
-function moveEx(id, dir) {
-  const ex = exById(id);
-  const list = activeExercises(ex.day);
-  const other = list[list.indexOf(ex) + dir];
-  if (!other) return;
-  const a = state.exercises.indexOf(ex);
-  const b = state.exercises.indexOf(other);
-  [state.exercises[a], state.exercises[b]] = [state.exercises[b], state.exercises[a]];
-  save();
-  render();
+const slotTags = (ex) => [ex.optional && 'Opcional', ex.assisted && 'Asistida'].filter(Boolean)
+  .map((t) => `<span class="mini">${t}</span>`).join('');
+
+function renderSlotRow(slot, i, total) {
+  const [first, ...alts] = slot.ids.map(exById);
+  const key = esc(slot.key);
+  return `<li>
+    <button class="slot-btn" data-action="slot-edit" data-key="${key}" aria-label="Editar ${esc(first.name)}">
+      <span class="slot-name">${esc(first.name)}${slotTags(first)}</span>
+      ${alts.length ? `<span class="muted small">o ${alts.map((e) => esc(e.name)).join(' · ')}</span>` : ''}
+    </button>
+    <button class="icon-btn" data-action="slot-up" data-key="${key}" data-day="${first.day}" ${i === 0 ? 'disabled' : ''} aria-label="Subir ${esc(first.name)}">↑</button>
+    <button class="icon-btn" data-action="slot-down" data-key="${key}" data-day="${first.day}" ${i === total - 1 ? 'disabled' : ''} aria-label="Bajar ${esc(first.name)}">↓</button>
+  </li>`;
 }
 
-function saveRename(id) {
-  const input = document.querySelector('.rename-input');
-  const ex = exById(id);
-  const name = input ? input.value.trim().slice(0, LIMITS.name) : '';
-  if (!name) return toast('Escribe un nombre');
-  if (ex) ex.name = name;
-  ui.renaming = null;
+function renderSlotEditor(slot) {
+  const list = slot.ids.map(exById);
+  const first = list[0];
+  const toggle = (flag, label) =>
+    `<button class="toggle${first[flag] ? ' on' : ''}" data-action="slot-toggle" data-flag="${flag}" aria-pressed="${!!first[flag]}">${label}</button>`;
+  return `<li class="slot-editor">
+    ${list.map((e, n) => `<div class="ed-row">
+      ${list.length > 1
+        ? `<button class="icon-btn pref${n === 0 ? ' on' : ''}" data-action="var-pref" data-id="${esc(e.id)}" aria-pressed="${n === 0}" aria-label="${n === 0 ? 'Preferida' : 'Hacer preferida'}: ${esc(e.name)}">★</button>`
+        : ''}
+      <input class="ed-name" type="text" value="${esc(e.name)}" maxlength="${LIMITS.name}" enterkeyhint="done" data-id="${esc(e.id)}" aria-label="Nombre">
+      ${list.length > 1 ? `<button class="icon-btn" data-action="var-remove" data-id="${esc(e.id)}" aria-label="Quitar ${esc(e.name)}">✕</button>` : ''}
+    </div>`).join('')}
+    ${list.length > 1 ? `<p class="muted small ed-hint">★ = la que haces normalmente; aparece primero al entrenar.</p>` : ''}
+    <div class="ed-row">
+      <input class="ed-alt" type="text" placeholder="Otra máquina" maxlength="${LIMITS.name}" enterkeyhint="done" autocapitalize="sentences" aria-label="Agregar alternativa">
+      <button class="btn small" data-action="var-add">Agregar</button>
+    </div>
+    <div class="ed-toggles">${toggle('optional', 'Opcional')}${toggle('assisted', 'Máquina asistida')}</div>
+    ${first.assisted ? `<p class="muted small ed-hint">Asistida: anotas el peso de ayuda; usar menos cuenta como récord.</p>` : ''}
+    <div class="ed-actions">
+      <button class="btn small danger" data-action="slot-remove">Quitar de la rutina</button>
+      <button class="btn small primary" data-action="slot-done">Listo</button>
+    </div>
+  </li>`;
+}
+
+// Ejercicios activos de una tarjeta (un ejercicio o sus alternativas), en orden.
+const slotExercises = (key) => state.exercises.filter((e) => !e.archived && (e.group || e.id) === key);
+const isUsed = (id) => state.sessions.some((s) => s.sets.some((x) => x.ex === id)) || !!state.draft?.sets.some((x) => x.ex === id);
+
+// Guarda los nombres escritos en el editor antes de cualquier otro cambio (cada cambio redibuja la vista).
+function commitEditor() {
+  let changed = false;
+  document.querySelectorAll('.ed-name').forEach((input) => {
+    const ex = exById(input.dataset.id);
+    const name = input.value.trim().slice(0, LIMITS.name);
+    if (ex && name && name !== ex.name) {
+      ex.name = name;
+      changed = true;
+    }
+  });
+  if (changed) save();
+}
+
+function closeEditor() {
+  commitEditor();
+  ui.editing = null;
+}
+
+// Mueve una tarjeta completa (con sus alternativas) dentro de su día.
+function moveSlot(day, key, dir) {
+  const slots = slotsFor(day);
+  const i = slots.findIndex((s) => s.key === key);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= slots.length) return;
+  [slots[i], slots[j]] = [slots[j], slots[i]];
+  const ordered = slots.flatMap((s) => s.ids.map(exById));
+  state.exercises = [...state.exercises.filter((e) => e.archived || e.day !== day), ...ordered];
   save();
   render();
 }
@@ -934,7 +1154,7 @@ function showSummary(d, prs) {
         <span class="pr">PR</span>
         <div class="grow">
           <div>${esc(exById(p.ex)?.name ?? 'Ejercicio')}</div>
-          <div class="small"><b>${num(p.kg)}\u00A0kg</b> <span class="muted">· antes ${num(p.prev)}\u00A0kg</span></div>
+          <div class="small"><b>${num(p.kg)}\u00A0${isAssisted(p.ex) ? 'kg asist.' : 'kg'}</b> <span class="muted">· antes ${num(p.prev)}\u00A0kg</span></div>
         </div>
       </li>`).join('')}</ul>`
     : '';
@@ -971,10 +1191,18 @@ function markInvalid(input, msg) {
 
 const actions = {
   start(el) {
-    state.draft = { id: uid(), date: todayStr(), day: el.dataset.day, sets: [], createdAt: Date.now() };
+    state.draft = { id: uid(), date: todayStr(), day: el.dataset.day, sets: [], createdAt: Date.now(), pick: {} };
     save();
     render();
     scrollTop();
+  },
+  // Cambiar de máquina (p. ej. la hack está ocupada → prensa). Solo afecta este entreno.
+  pick(el) {
+    const d = state.draft;
+    if (!d) return;
+    (d.pick ||= {})[el.dataset.slot] = el.dataset.ex;
+    save();
+    render();
   },
   'add-set'(el) {
     const row = el.closest('.add-row');
@@ -990,17 +1218,18 @@ const actions = {
     const d = state.draft;
     const exId = el.dataset.ex;
     const kgVal = Math.round(kg * 100) / 100;
-    const best = bestKg(exId, d.id);
-    const todayMax = Math.max(-Infinity, ...d.sets.filter((x) => x.ex === exId).map((x) => x.kg));
-    const newRecord = best > -Infinity && kgVal > best && kgVal > todayMax;
+    // Récord: supera la mejor marca anterior y todas las series de hoy (en asistida, con menos ayuda).
+    const newRecord = beats(exId, kgVal, bestWeight(exId, d.id))
+      && d.sets.every((x) => x.ex !== exId || beats(exId, kgVal, x.kg));
 
     d.sets.push({ ex: exId, kg: kgVal, reps: repsRaw });
+    if (el.dataset.slot) (d.pick ||= {})[el.dataset.slot] = exId;
     save();
     ui.anim = { type: 'set-added', index: d.sets.length - 1, pr: newRecord };
     render();
     if (newRecord) {
       navigator.vibrate?.([25, 50, 25]);
-      toast(`🏆 ¡Nuevo récord! ${num(kgVal)}\u00A0kg`);
+      toast(isAssisted(exId) ? `🏆 ¡Menos asistencia! ${num(kgVal)}\u00A0kg` : `🏆 ¡Nuevo récord! ${num(kgVal)}\u00A0kg`);
     } else {
       navigator.vibrate?.(12);
     }
@@ -1047,9 +1276,9 @@ const actions = {
     }
     // Récords: ejercicios cuyo peso máximo de hoy supera el mejor anterior.
     const prs = groupSets(d.sets).map((g) => {
-      const prev = bestKg(g.ex, d.id);
-      const top = Math.max(...g.sets.map((x) => x.kg));
-      return prev > -Infinity && top > prev ? { ex: g.ex, kg: top, prev } : null;
+      const prev = bestWeight(g.ex, d.id);
+      const top = topSet(g.ex, g.sets).kg;
+      return beats(g.ex, top, prev) ? { ex: g.ex, kg: top, prev } : null;
     }).filter(Boolean);
 
     const session = { id: d.id, date: d.date, day: d.day, sets: d.sets, createdAt: d.createdAt || Date.now(), updatedAt: Date.now() };
@@ -1113,30 +1342,78 @@ const actions = {
     render();
     toast('Ejercicio agregado');
   },
-  'ex-rename'(el) {
-    ui.renaming = el.dataset.id;
+  /* --- Editor de la rutina (Ajustes) --- */
+  'slot-edit'(el) {
+    if (ui.editing) closeEditor();
+    ui.editing = el.dataset.key;
     render();
   },
-  'ex-rename-save'(el) { saveRename(el.dataset.id); },
-  'ex-rename-cancel'() {
-    ui.renaming = null;
+  'slot-done'() {
+    closeEditor();
     render();
   },
-  'ex-up'(el) { moveEx(el.dataset.id, -1); },
-  'ex-down'(el) { moveEx(el.dataset.id, 1); },
-  async 'ex-delete'(el) {
+  'slot-up'(el) { moveSlot(el.dataset.day, el.dataset.key, -1); },
+  'slot-down'(el) { moveSlot(el.dataset.day, el.dataset.key, 1); },
+  'slot-toggle'(el) {
+    const list = slotExercises(ui.editing);
+    if (!list.length) return;
+    const flag = el.dataset.flag;
+    const on = !list[0][flag];
+    for (const e of list) e[flag] = on;
+    save();
+    render();
+  },
+  'var-pref'(el) {
+    const ex = exById(el.dataset.id);
+    const first = slotExercises(ui.editing)[0];
+    if (!ex || !first || ex === first) return;
+    state.exercises.splice(state.exercises.indexOf(ex), 1);
+    state.exercises.splice(state.exercises.indexOf(first), 0, ex);
+    save();
+    render();
+  },
+  'var-add'(el) {
+    const input = el.parentElement.querySelector('.ed-alt');
+    const name = input.value.trim().slice(0, LIMITS.name);
+    if (!name) {
+      input.focus();
+      return toast('Escribe el nombre de la otra máquina');
+    }
+    const list = slotExercises(ui.editing);
+    if (!list.length) return;
+    // Un ejercicio solo pasa a ser grupo de alternativas al agregarle la primera.
+    const group = list[0].group || uid();
+    for (const e of list) e.group = group;
+    const { day, optional, assisted } = list[0];
+    state.exercises.splice(state.exercises.indexOf(list[list.length - 1]) + 1, 0, { id: uid(), name, day, archived: false, group, optional, assisted });
+    ui.editing = group;
+    save();
+    render();
+  },
+  async 'var-remove'(el) {
     const ex = exById(el.dataset.id);
     if (!ex) return;
-    const used = state.sessions.some((s) => s.sets.some((x) => x.ex === ex.id)) || state.draft?.sets.some((x) => x.ex === ex.id);
-    if (used) {
-      const ok = await confirmSheet(`¿Quitar "${ex.name}" de tu rutina?`, 'Su historial se conserva y puedes restaurarlo después.', { ok: 'Quitar' });
-      if (!ok) return;
-      ex.archived = true;
+    if (isUsed(ex.id)) {
+      ex.archived = true; // conserva su historial; se puede restaurar abajo
+      toast(`"${ex.name}" quitado · su historial se conserva`);
     } else {
-      const ok = await confirmSheet(`¿Eliminar "${ex.name}"?`, '', { ok: 'Eliminar', danger: true });
-      if (!ok) return;
       state.exercises = state.exercises.filter((e) => e !== ex);
     }
+    save();
+    render();
+  },
+  async 'slot-remove'() {
+    const list = slotExercises(ui.editing);
+    if (!list.length) return;
+    const used = list.some((e) => isUsed(e.id));
+    const what = list.length > 1 ? `"${list[0].name}" y sus alternativas` : `"${list[0].name}"`;
+    const ok = await confirmSheet(`¿Quitar ${what} de tu rutina?`,
+      used ? 'Su historial se conserva y puedes restaurarlo después.' : 'Todavía no tiene registros.',
+      { ok: 'Quitar', danger: !used });
+    if (!ok) return;
+    for (const e of list) e.archived = true;
+    state.exercises = state.exercises.filter((e) => !list.includes(e) || isUsed(e.id));
+    ui.editing = null;
     save();
     render();
   },
@@ -1186,8 +1463,9 @@ const changes = {
     if (!file) return;
     file.text()
       .then(async (txt) => {
-        const data = sanitize(JSON.parse(txt));
-        if (!data) throw new Error('formato');
+        const raw = sanitize(JSON.parse(txt));
+        if (!raw) throw new Error('formato');
+        const data = migrate(raw); // respaldos de versiones anteriores se pasan a tu rutina
         const ok = await confirmSheet(
           `¿Importar ${plural(data.sessions.length, 'entrenamiento', 'entrenamientos')}?`,
           'Esto reemplaza los datos actuales de la app.',
@@ -1220,8 +1498,8 @@ document.addEventListener('click', () => {
 window.addEventListener('popstate', () => {
   backGuard = false;
   if (activeSheet) return closeSheet(null);
-  if (ui.renaming) {
-    ui.renaming = null;
+  if (ui.editing) {
+    closeEditor();
     return render();
   }
   if (tab !== 'train') return goTab('train');
@@ -1240,7 +1518,9 @@ document.addEventListener('click', (e) => {
   const tabBtn = e.target.closest('.tabs button');
   if (tabBtn) return goTab(tabBtn.dataset.tab);
   const el = e.target.closest('[data-action]');
-  if (el && !el.disabled) actions[el.dataset.action]?.(el, e);
+  if (!el || el.disabled) return;
+  if (ui.editing) commitEditor(); // no perder un nombre a medio escribir al tocar otra cosa
+  actions[el.dataset.action]?.(el, e);
 });
 
 document.addEventListener('change', (e) => {
@@ -1255,8 +1535,8 @@ document.addEventListener('input', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (activeSheet) return closeSheet(null);
-    if (ui.renaming) {
-      ui.renaming = null;
+    if (ui.editing) {
+      closeEditor();
       return render();
     }
     return;
@@ -1272,9 +1552,12 @@ document.addEventListener('keydown', (e) => {
   } else if (t.matches('.add-ex input')) {
     e.preventDefault();
     actions['ex-add'](t.parentElement.querySelector('[data-action="ex-add"]'));
-  } else if (t.matches('.rename-input')) {
+  } else if (t.matches('.ed-name')) {
     e.preventDefault();
-    saveRename(t.dataset.id);
+    actions['slot-done']();
+  } else if (t.matches('.ed-alt')) {
+    e.preventDefault();
+    actions['var-add'](t.parentElement.querySelector('[data-action="var-add"]'));
   }
 });
 
@@ -1299,7 +1582,8 @@ async function init() {
   if (DEV_DATA) {
     try {
       const dev = await import('./dev/fixtures.js');
-      state = sanitize(dev.buildFixture(DEV_DATA, DEFAULT_EXERCISES)) || defaultState();
+      const fx = sanitize(dev.buildFixture(DEV_DATA, buildRoutine));
+      state = fx ? migrate(fx) : defaultState();
       save();
       dev.mountDevToggle(DEV_DATA);
     } catch (e) {
